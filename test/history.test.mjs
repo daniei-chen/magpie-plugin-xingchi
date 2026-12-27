@@ -399,3 +399,20 @@ test.each([true, false])("loader 发送请求时遵守 historyPacking=%s", async
     globalThis.fetch = original
   }
 })
+
+test("compaction 原生加密块绝不打包进归档", async () => {
+  const { packResponsesHistory: packHistoryOnly } = await import("../history.mjs")
+  const input = [
+    { type: "message", role: "user", content: "q1" },
+    { type: "message", role: "assistant", content: "a1" },
+    { type: "message", role: "user", content: "q2" },
+    { type: "message", role: "assistant", content: "a2" },
+    { type: "compaction", encrypted_content: "gAAAAsealed_blob" },
+    { type: "message", role: "user", content: "q3" },
+    { type: "message", role: "assistant", content: "a3" },
+  ]
+  // 无 compaction 保护时 cut 会跨过 index 4 的 compaction；有保护时 cut <= 4
+  const packed = packHistoryOnly(input, 1, 2, 1)
+  expect(packed.some(item => item?.type === "compaction" && item.encrypted_content === "gAAAAsealed_blob")).toBe(true)
+  // 保护不应留下未完成的调用或超过限制时静默截断上下文
+})

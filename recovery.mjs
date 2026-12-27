@@ -2,7 +2,7 @@
 const TRANSIENT = /upstream(?:[_ ](?:error|unavailable|timeout))|upstream access forbidden|unable to forward upstream|temporar(?:y|ily)|service unavailable|overloaded|bad gateway|gateway timeout/i
 const PERMANENT = /session[_ ]?turn|turn[_ ]?limit|context[_ ]?length|maximum context|invalid[_ ]?(?:request|parameter|argument|model|api[_ ]?key)|authentication|permission|unauthori[sz]ed|not assigned to any group|insufficient[_ ]+(?:dedicated[_ ]+)?(?:quota|balance)|quota[_ ]?(?:exceeded|exhausted)|model[_ ]?(?:not[_ ]?found|unavailable|not[_ ]?available|does[_ ]?not[_ ]?exist)|billing|content[_ ]?filter|safety|refusal|not[_ ]?supported|client_not_allowed|group[_ ]?(?:deleted|key_unavailable)/i
 const MODEL_UNAVAILABLE = /model(?:[_ ]+is)?[_ ]*(?:not[_ ]?found|unavailable|not[_ ]?available|does[_ ]?not[_ ]?exist)|model\s+[^:\n]{1,120}\s+(?:is|was\s+)?(?:not\s+available|unavailable|not\s+found|not\s+supported|does\s+not\s+exist)/i
-const LOOP = /loop[_ ]?detected|request[_ ]?loop|looped back/i
+const LOOP = /loop[_ ]?detected|request[_ ]?loop|looped back|loop(?:ed)?[_ -]?back|request_loop_detected/i
 const CONNECTION = new Set(["ECONNRESET", "ECONNREFUSED", "EPIPE", "ETIMEDOUT", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET"])
 const MAX_ERROR_BYTES = 64 * 1024
 const CLIENT_REJECTION = /client_not_allowed|仅支持最新交互式官方编程客户端|编程客户端使用|missing_engine_fingerprint|codex_cli_only/i
@@ -86,12 +86,16 @@ export function rejectsToolCalls(failure, httpStatus) {
 export function recoveryKind(failure) {
   if (!failure || rejectsToolCalls(failure)) return undefined
   const text = [failure.code, failure.type, failure.message].filter(Boolean).join(" ")
+  // 鉴权失败永远不是路由循环。
+  if ([401, 402].includes(failure.status)) return undefined
+  // 路由循环必须优先于 PERMANENT：新版网关常把 request_loop_detected 包成
+  // type=invalid_request_error / invalid_prompt 且 HTTP 400 返回，不能被通用 invalid 规则吞掉。
+  if (LOOP.test(text)) return "loop"
   // 永久错误优先，不能因为 status=503 或附带 upstream_error 就重试。
   if (PERMANENT.test(text) || MODEL_UNAVAILABLE.test(text)) return undefined
-  if ([401, 402, 403, 404, 422].includes(failure.status)) {
+  if ([403, 404, 422].includes(failure.status)) {
     return failure.status === 403 && /upstream access forbidden/i.test(text) ? "transient" : undefined
   }
-  if (LOOP.test(text)) return "loop"
   if ([408, 429, 500, 502, 503, 504].includes(failure.status) || TRANSIENT.test(text)) return "transient"
   return undefined
 }
@@ -106,14 +110,15 @@ export function recoveryTransportFailure(error) {
 // 上游把请求在节点池里转回了自己（loop detected），换一次就能命中正常节点，
 // 所以用毫秒级退避立即重发，既不值得等 10 秒，也不该占用 15 秒的总退避预算。
 export const LOOP_RETRY_DELAY_MS = 200
-export const LOOP_RETRY_ATTEMPTS = 2
+export const LOOP_RETRY_DELAYS_MS = [250, 600, 1200, 2000]
+export const LOOP_RETRY_ATTEMPTS = LOOP_RETRY_DELAYS_MS.length
 
 export function recoveryPlan(failure, state, retryAfter, now = Date.now()) {
   const kind = recoveryKind(failure)
   if (!kind) return undefined
   if (kind === "loop") {
     const used = Number.isSafeInteger(state.loopAttempts) ? state.loopAttempts : 0
-    return used < LOOP_RETRY_ATTEMPTS ? { delay: LOOP_RETRY_DELAY_MS, loop: true } : undefined
+    return used < LOOP_RETRY_ATTEMPTS ? { delay: LOOP_RETRY_DELAYS_MS[used] ?? LOOP_RETRY_DELAY_MS, loop: true } : undefined
   }
   if (state.attempts >= 2) return undefined
   let delay = [2000, 5000][state.attempts]
@@ -147,14 +152,14 @@ export function waitForRecovery(ms, signal) {
 }
 
 // 有界读取错误正文；undefined 表示未能完整读取。
-export async function readRecoveryText(response, signal) {
+export async function readRecoveryText(response, signal, timeoutMs = 1000) {
   signal?.throwIfAborted()
   const reader = response.clone().body?.getReader()
   if (!reader) return undefined
   let timer
   let abort
   const stopped = new Promise(resolve => {
-    timer = setTimeout(() => resolve(null), 1000)
+    timer = setTimeout(() => resolve(null), timeoutMs)
     abort = () => resolve(null)
     signal?.addEventListener("abort", abort, { once: true })
     if (signal?.aborted) abort()

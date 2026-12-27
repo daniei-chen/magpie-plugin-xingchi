@@ -15,9 +15,11 @@ async function run(options, transport, check) {
   globalThis.setTimeout = (fn, ms, ...args) => originalTimeout(fn, [2000, 5000, 10000].includes(ms) ? 1 : ms, ...args)
   let calls = 0
   const sent = []
+  const sentHeaders = []
   globalThis.fetch = async (input, init) => {
     calls++
     sent.push(JSON.parse(String(init.body)))
+    sentHeaders.push(new Headers(init.headers))
     return transport(calls, input, init)
   }
   try {
@@ -25,7 +27,7 @@ async function run(options, transport, check) {
     const loader = await plugin.auth.loader(async () => ({ type: "api", key: "sk-test-recovery" }))
     const send = (extra = {}, init = {}) => loader.fetch(url, { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ model: "gpt-6.1-sol", input: [{ role: "user", content: "task" }], stream: true, ...extra }), ...init })
-    await check({ send, calls: () => calls, sent })
+    await check({ send, calls: () => calls, sent, sentHeaders })
   } finally {
     globalThis.fetch = originalFetch
     globalThis.setTimeout = originalTimeout
@@ -69,11 +71,97 @@ test("持续临时错误最多三次请求，最终错误与状态不丢失", as
   })
 })
 
-test("loop detected 立即重试两次，不在插件里无限循环", async () => {
-  await run({ upstreamRecovery: true }, () => Response.json({ error: { type: "upstream_error", message: "loop detected: request looped back" } }, { status: 502 }), async ({ send, calls }) => {
-    expect((await (await send()).json()).error.message).toContain("loop detected")
-    expect(calls()).toBe(3)
+test("loop detected 重试四次仍循环时改回 503 server_is_overloaded，绝不把 400 交给 Codex", async () => {
+  await run({ upstreamRecovery: true }, () => Response.json({ error: {
+    type: "invalid_request_error", code: "request_loop_detected",
+    message: "loop detected: request looped back from upstream ext-channel#19",
+  } }, { status: 400 }), async ({ send, calls }) => {
+    const res = await send()
+    expect(res.status).toBe(503)
+    const body = await res.json()
+    expect(body.error.code).toBe("server_is_overloaded")
+    expect(body.error.type).toBe("server_error")
+    expect(calls()).toBe(5)
   })
+})
+
+test("loop 重试每次更换粘性 session 与 prompt_cache_key 并剥离 x-codex-turn-state，且不污染后续新请求", async () => {
+  await run({ upstreamRecovery: false }, n => n <= 2
+    ? Response.json({ error: { type: "invalid_request_error", code: "request_loop_detected", message: "loop detected: request looped back" } }, { status: 400 })
+    : Response.json({ status: "completed", output: [] }), async ({ send, calls, sent, sentHeaders }) => {
+    const headers = { "content-type": "application/json", session_id: "orig-session", "session-id": "orig-session", "x-codex-turn-state": "sticky-turn-state" }
+    const first = await send({ prompt_cache_key: "orig-cache" }, { headers })
+    expect(first.status).toBe(200)
+    expect(calls()).toBe(3)
+    expect(sentHeaders[0].get("session_id")).toBe("orig-session")
+    expect(sent[0].prompt_cache_key).toBe("orig-cache")
+    expect(sentHeaders[1].get("session_id")).not.toBe("orig-session")
+    expect(sentHeaders[1].get("session-id")).toBe(sentHeaders[1].get("session_id"))
+    expect(sentHeaders[1].get("x-codex-turn-state")).toBeNull()
+    expect(sent[1].prompt_cache_key).not.toBe("orig-cache")
+    expect(sentHeaders[2].get("session_id")).not.toBe(sentHeaders[1].get("session_id"))
+    expect(sent[2].prompt_cache_key).not.toBe(sent[1].prompt_cache_key)
+    // 请求正文业务内容不被改动
+    expect(sent[2].input).toEqual(sent[0].input)
+    // 下一次全新对话请求仍用客户端原本的 session，不被上次 loop 逃逸污染
+    const second = await send({ prompt_cache_key: "orig-cache" }, { headers })
+    expect(second.status).toBe(200)
+    expect(sentHeaders[3].get("session_id")).toBe("orig-session")
+    expect(sentHeaders[3].get("x-codex-turn-state")).toBe("sticky-turn-state")
+  })
+})
+
+test("USER_INACTIVE 账号进入本地短冷却，期间 0ms 返回 401 不白跑上游", async () => {
+  const key = "sk-test-inactive-cooldown"
+  const originalFetch = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls++
+    return Response.json({ code: "USER_INACTIVE", message: "User account is not active" }, { status: 401 })
+  }
+  try {
+    const plugin = await XingchiPlugin({ client: {} }, { historyPacking: false, upstreamRecovery: true })
+    const loader = await plugin.auth.loader(async () => ({ type: "api", key }))
+    const send = () => loader.fetch(url, {
+      method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+      body: JSON.stringify({ model: "gpt-6.3-astra", input: "ping", stream: true }),
+    })
+    const r1 = await send()
+    expect(r1.status).toBe(401)
+    await r1.text()
+    expect(calls).toBe(1)
+    const r2 = await send()
+    expect(r2.status).toBe(401)
+    expect(r2.headers.get("x-xingchi-local-rest")).toBe("1")
+    expect((await r2.json()).error.code).toBe("USER_INACTIVE")
+    expect(calls).toBe(1)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+test("分组无 gpt-6.1-sol 但有 gpt-6.3-astra 时自动映射到可用模型", async () => {
+  const originalFetch = globalThis.fetch
+  const sentModels = []
+  globalThis.fetch = async (_input, init) => {
+    sentModels.push(JSON.parse(String(init.body)).model)
+    return Response.json({ status: "completed", output: [] })
+  }
+  try {
+    const plugin = await XingchiPlugin({ client: {} }, { historyPacking: false })
+    const loader = await plugin.auth.loader(async () => ({
+      type: "api", key: "sk-test-model-map",
+      metadata: { groupKeys: { 3: "sk-test-model-map" }, modelGroups: { "gpt-6.3-astra": 3 }, primaryGroup: 3 },
+    }))
+    const res = await loader.fetch(url, {
+      method: "POST", headers: { "content-type": "application/json", authorization: "Bearer sk-test-model-map" },
+      body: JSON.stringify({ model: "gpt-6.1-sol", input: "ping", stream: true }),
+    })
+    expect(res.status).toBe(200)
+    expect(sentModels).toEqual(["gpt-6.3-astra"])
+  } finally {
+    globalThis.fetch = originalFetch
+  }
 })
 
 test("正文、推理或工具调用出现后绝不重放", async () => {
@@ -269,7 +357,9 @@ test("混合临时错误和 loop 各自计数，不嵌套放大", async () => {
   await run({ upstreamRecovery: true }, n => Response.json({ error: {
     type: "upstream_error", message: n === 1 ? "temporary" : "loop detected: request looped back",
   } }, { status: 502 }), async ({ send, calls }) => {
-    expect((await (await send()).json()).error.message).toContain("loop detected")
-    expect(calls()).toBe(4)
+    const res = await send()
+    expect(res.status).toBe(503)
+    expect((await res.json()).error.code).toBe("server_is_overloaded")
+    expect(calls()).toBe(1 + 5)
   })
 })

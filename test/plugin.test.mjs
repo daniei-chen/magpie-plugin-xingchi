@@ -972,7 +972,8 @@ test("checkin 钩子：会话过期且无法续期 → failed", async () => {
       metadata: { accessToken: "jwt", refreshToken: "" },
     }))
     expect(result.outcome).toBe("failed")
-    expect(result.message).toContain("会话已过期")
+    expect(result.signIn).toBe("kept")
+    expect(result.message).toContain("面板网页会话")
   } finally {
     globalThis.fetch = original
   }

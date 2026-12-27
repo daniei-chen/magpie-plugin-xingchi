@@ -38,6 +38,121 @@ import {
 
 const PROVIDER = "xingchi"
 const BASE_URL = "https://api.xingchiapi.com/v1"
+
+// 星驰的风控停用（401 USER_INACTIVE）会间歇性触发、也会自动解封。
+// 被停用的账号若在每次请求里串行试一遍，会把一次请求白白拖慢 30~60 秒。
+// 这里按凭据哈希做短窗口本地熔断：命中的账号 0ms 返回标准 401 交给宿主换号，
+// 一旦到期或成功一次立即放行，绝不向停用的账号额外发探活请求。
+const inactiveCredentials = new Map()
+const INACTIVE_SHORT_REST_MS = 90_000
+const INACTIVE_LONG_REST_MS = 10 * 60_000
+
+function credentialKey(credential) {
+  return createHash("sha256").update(String(credential ?? "")).digest("hex")
+}
+
+function noteCredentialInactive(credential, message) {
+  const hardAuthFailure = !/USER_INACTIVE|User account is not active|account.*not active/i.test(String(message ?? ""))
+  const restMs = hardAuthFailure ? INACTIVE_LONG_REST_MS : INACTIVE_SHORT_REST_MS
+  const jitter = hardAuthFailure ? 0 : Math.floor(Math.random() * 20_000)
+  inactiveCredentials.set(credentialKey(credential), Date.now() + restMs + jitter)
+}
+
+function credentialRestRemaining(credential) {
+  const key = credentialKey(credential)
+  const until = inactiveCredentials.get(key) ?? 0
+  if (until <= Date.now()) {
+    if (until) inactiveCredentials.delete(key)
+    return 0
+  }
+  return until - Date.now()
+}
+
+function clearCredentialInactive(credential) {
+  inactiveCredentials.delete(credentialKey(credential))
+}
+
+function inactiveAuthResponse(message = "User account is not active", locallyRested = false) {
+  return new Response(JSON.stringify({
+    error: {
+      message: locallyRested ? `${message} (account resting locally; switch to next account)` : message,
+      type: "authentication_error",
+      code: "USER_INACTIVE",
+    },
+  }), {
+    status: 401,
+    headers: {
+      "content-type": "application/json",
+      "retry-after": "30",
+      "x-magpie-sign-in": "kept",
+      ...(locallyRested ? { "x-xingchi-local-rest": "1" } : {}),
+    },
+  })
+}
+
+// 所有返回给宿主的响应：只要是非「真正密钥失效」的 401（如 USER_INACTIVE 风控、临时鉴权错误），
+// 都加上 x-magpie-sign-in: kept，阻止宿主 staleAccess 把 expires 改成 1 去调 Turnstile 网页续期，
+// 也阻止宿主把账号标成 lapsed（踢出候选池）。如果将来真是 API key 失效（非 USER_INACTIVE），
+// 则由上层核心照常处理。
+function keepSignInOn401(response) {
+  if (response.status !== 401) return response
+  const h = new Headers(response.headers)
+  if (!h.has("x-magpie-sign-in")) h.set("x-magpie-sign-in", "kept")
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers: h })
+}
+
+function isInactiveAccountPayload(value) {
+  try {
+    const obj = typeof value === "string" ? JSON.parse(value) : value
+    const text = `${obj?.code ?? ""} ${obj?.error?.code ?? ""} ${obj?.message ?? ""} ${obj?.error?.message ?? ""}`
+    return /USER_INACTIVE|User account is not active/i.test(text)
+  } catch {
+    return /USER_INACTIVE|User account is not active/i.test(String(value ?? ""))
+  }
+}
+
+// 路由循环重试必须换一套全新的粘性身份（Sub2API 优先按 session_id / prompt_cache_key 粘住渠道），
+// 并剥离上一渠道铸造的 x-codex-turn-state，否则重发一百次也只会落回同一个坏外部渠道。
+function loopEscapeRequest(baseHeaders, baseText, encodeBody) {
+  const nextHeaders = new Headers(baseHeaders)
+  const nextSession = randomUUID()
+  nextHeaders.delete("x-codex-turn-state")
+  nextHeaders.set("session_id", nextSession)
+  nextHeaders.set("session-id", nextSession)
+  if (nextHeaders.has("sessionid")) nextHeaders.set("sessionid", nextSession)
+  if (nextHeaders.has("conversation_id")) nextHeaders.set("conversation_id", randomUUID())
+
+  let nextBody = baseText
+  try {
+    const obj = JSON.parse(baseText)
+    if (obj && typeof obj === "object") {
+      obj.prompt_cache_key = randomUUID()
+      if (obj.client_metadata && typeof obj.client_metadata === "object") {
+        if (obj.client_metadata.thread_id) obj.client_metadata.thread_id = randomUUID()
+        if (obj.client_metadata["x-codex-window-id"]) obj.client_metadata["x-codex-window-id"] = randomUUID()
+      }
+      nextBody = JSON.stringify(obj)
+    }
+  } catch {}
+  return { headers: nextHeaders, body: encodeBody(nextBody) }
+}
+
+function loopOverloadedResponse() {
+  return new Response(JSON.stringify({
+    error: {
+      message: "Server is overloaded, please retry later (xingchi upstream route busy)",
+      type: "server_error",
+      code: "server_is_overloaded",
+    },
+  }), {
+    status: 503,
+    headers: {
+      "content-type": "application/json",
+      "retry-after": "2",
+      "x-xingchi-loop-escape": "exhausted",
+    },
+  })
+}
 // 面板站点（浏览器登录用）
 const PANEL_SITE = "https://xingchiapi.com"
 const PANEL_LOGIN = `${PANEL_SITE}/login`
@@ -1616,7 +1731,108 @@ export const XingchiPlugin = async (input, options) => {
     })
   }
 
-  return {
+    async function runCheckin(getAuth) {
+        const auth = await getAuth()
+        const keep = result => ({ signIn: "kept", ...result })
+        if (!apiKeyOf(auth)) return keep({ outcome: "failed", message: "账号未登录" })
+
+        const ua = pickUserAgent(null, userAgent)
+        let token = String(panelTokenOf(auth) ?? "").trim()
+        if (!token) {
+          return keep({
+            outcome: "ineligible",
+            message:
+              "该账号没有网页会话令牌，无法自动签到。请用「Xingchi 浏览器登录」或「网页令牌」方式登录。",
+          })
+        }
+
+        let state
+        try {
+          state = await panelRequest(panelBase, "/user/checkin", { token, ua })
+        } catch (err) {
+          return keep({ outcome: "failed", message: `无法访问面板：${String(err?.message ?? err)}` })
+        }
+
+        // 会话过期：拿 refresh_token 换一张新的，再试一次。
+        if (state.status === 401) {
+          const renewed = await refreshPanelSession(panelBase, refreshTokenOf(auth), ua)
+          if (!renewed) {
+            return keep({
+              outcome: "failed",
+              message: "面板网页会话暂时不可用（网关 API 密钥不受影响，已保留登录状态）",
+            })
+          }
+          token = renewed.accessToken
+          await persistPanelSession(input, auth, renewed)
+          try {
+            state = await panelRequest(panelBase, "/user/checkin", { token, ua })
+          } catch (err) {
+            return keep({ outcome: "failed", message: `无法访问面板：${String(err?.message ?? err)}` })
+          }
+        }
+
+        if (!state.ok) {
+          return keep({
+            outcome: "failed",
+            message: `读取签到状态失败：${state.message ?? `HTTP ${state.status}`}`,
+          })
+        }
+
+        const status = state.data ?? {}
+        // 下次可领的时间（北京时间 0 点），magpie 用它显示"何时再问"
+        const next = typeof status.next_claim_at === "string" ? status.next_claim_at : ""
+        if (status.enabled === false) {
+          return { outcome: "inactive", message: "站点当前没有开启每日签到活动" }
+        }
+        // 签到后顺手清掉本周已积累的抽奖票和盲盒；失败不影响签到本身。
+        const finish = async (result) => {
+          const lottery = await drainLottery(panelBase, token, ua).catch(() => null)
+          if (lottery?.message) result.message = `${result.message} · ${lottery.message}`
+          return result
+        }
+        if (status.claimed_today === true) {
+          const total = typeof status.total_count === "number" ? status.total_count : undefined
+          return await finish({
+            outcome: "done",
+            streak: total,
+            ...(next ? { until: next } : {}),
+            message: `今天已签到${total ? `，累计 ${total} 次` : ""}`,
+          })
+        }
+
+        // 领取
+        let claim
+        try {
+          claim = await panelRequest(panelBase, "/user/checkin", { method: "POST", token, ua })
+        } catch (err) {
+          return keep({ outcome: "failed", message: `签到失败：${String(err?.message ?? err)}` })
+        }
+
+        if (panelSucceeded(claim)) {
+          const amount = claim.data?.amount ?? status.amount
+          const total = claim.data?.status?.total_count ?? status.total_count
+          return await finish({
+            outcome: "claimed",
+            credit: typeof amount === "number" ? amount : undefined,
+            streak: typeof total === "number" ? total : undefined,
+            ...(next ? { until: next } : {}),
+            message: `签到成功，获得 ${typeof amount === "number" ? amount : 0} 额度`,
+          })
+        }
+        if (claim.reason === "CHECKIN_ALREADY_CLAIMED") {
+          return await finish({
+            outcome: "done",
+            ...(next ? { until: next } : {}),
+            message: "今天已经签过到了",
+          })
+        }
+        return {
+          outcome: "failed",
+          message: `签到失败：${claim.message ?? `HTTP ${claim.status}`}`,
+        }
+  }
+
+return {
     config: async (cfg) => {
       cfg.provider ??= {}
       cfg.provider[PROVIDER] ??= {
@@ -1766,7 +1982,20 @@ export const XingchiPlugin = async (input, options) => {
             headers: { authorization: `Bearer ${key}`, "user-agent": ua },
             signal: AbortSignal.timeout(15000),
           })
-          if (!res.ok) return { error: `星驰 answered ${res.status}`, windows: [] }
+          if (!res.ok) {
+            if (res.status === 401) {
+              // 网关 401（USER_INACTIVE 风控停用或临时鉴权抖动）不等于登录过期。
+              // 不能带 error 或 signIn:"kept"（kept 会维持现有 lapsed 标记）；作为一次干净的额度读取返回，
+              // 由宿主按「干净读取」自动清除此前被误标的 lapsed 标记。
+              // 注意：这里只记录状态展示，不写本地熔断（熔断只由真实模型请求触发），
+              // 避免后台高频额度轮询反复顺延冷却、把刚解封的账号继续摁住。
+              return {
+                plan: "星驰账号已停用",
+                windows: [{ name: "状态", display: "星驰后台将该账号停用（USER_INACTIVE），重登无效，等解封自动恢复", aside: true }],
+              }
+            }
+            return { error: `星驰 answered ${res.status}`, windows: [] }
+          }
           const u = await res.json()
 
           const quota = u?.quota ?? {}
@@ -1852,6 +2081,8 @@ export const XingchiPlugin = async (input, options) => {
           // 顶层余额：magpie 记历史，账号卡片据此画走势图
           const shown = Number.isFinite(balance) ? balance : remaining
           if (Number.isFinite(shown)) out.balance = `${shown.toFixed(2)} ${unit}`
+          // 额度接口已能正常用 key 访问，说明账号已恢复活跃：立刻解除本地冷却，不必等剩余冷却时间。
+          clearCredentialInactive(key)
           return out
         } catch (err) {
           return { error: String(err?.message ?? err), windows: [] }
@@ -1859,102 +2090,13 @@ export const XingchiPlugin = async (input, options) => {
       },
       // 每日签到：面板的 /user/checkin，用网页会话令牌鉴权。
       async checkin(getAuth) {
-        const auth = await getAuth()
-        if (!apiKeyOf(auth)) return { outcome: "failed", message: "账号未登录" }
-
-        const ua = pickUserAgent(null, userAgent)
-        let token = String(panelTokenOf(auth) ?? "").trim()
-        if (!token) {
-          return {
-            outcome: "ineligible",
-            message:
-              "该账号没有网页会话令牌，无法自动签到。请用「Xingchi 浏览器登录」或「网页令牌」方式登录。",
-          }
-        }
-
-        let state
+        const keepResult = r => r && typeof r === "object" ? { signIn: "kept", ...r } : r
         try {
-          state = await panelRequest(panelBase, "/user/checkin", { token, ua })
+          return keepResult(await runCheckin(getAuth))
         } catch (err) {
-          return { outcome: "failed", message: `无法访问面板：${String(err?.message ?? err)}` }
-        }
-
-        // 会话过期：拿 refresh_token 换一张新的，再试一次。
-        if (state.status === 401) {
-          const renewed = await refreshPanelSession(panelBase, refreshTokenOf(auth), ua)
-          if (!renewed) {
-            return {
-              outcome: "failed",
-              message: "网页会话已过期，请重新登录（magpie plugin login xingchi）",
-            }
-          }
-          token = renewed.accessToken
-          await persistPanelSession(input, auth, renewed)
-          try {
-            state = await panelRequest(panelBase, "/user/checkin", { token, ua })
-          } catch (err) {
-            return { outcome: "failed", message: `无法访问面板：${String(err?.message ?? err)}` }
-          }
-        }
-
-        if (!state.ok) {
-          return {
-            outcome: "failed",
-            message: `读取签到状态失败：${state.message ?? `HTTP ${state.status}`}`,
-          }
-        }
-
-        const status = state.data ?? {}
-        // 下次可领的时间（北京时间 0 点），magpie 用它显示"何时再问"
-        const next = typeof status.next_claim_at === "string" ? status.next_claim_at : ""
-        if (status.enabled === false) {
-          return { outcome: "inactive", message: "站点当前没有开启每日签到活动" }
-        }
-        // 签到后顺手清掉本周已积累的抽奖票和盲盒；失败不影响签到本身。
-        const finish = async (result) => {
-          const lottery = await drainLottery(panelBase, token, ua).catch(() => null)
-          if (lottery?.message) result.message = `${result.message} · ${lottery.message}`
-          return result
-        }
-        if (status.claimed_today === true) {
-          const total = typeof status.total_count === "number" ? status.total_count : undefined
-          return await finish({
-            outcome: "done",
-            streak: total,
-            ...(next ? { until: next } : {}),
-            message: `今天已签到${total ? `，累计 ${total} 次` : ""}`,
-          })
-        }
-
-        // 领取
-        let claim
-        try {
-          claim = await panelRequest(panelBase, "/user/checkin", { method: "POST", token, ua })
-        } catch (err) {
-          return { outcome: "failed", message: `签到失败：${String(err?.message ?? err)}` }
-        }
-
-        if (panelSucceeded(claim)) {
-          const amount = claim.data?.amount ?? status.amount
-          const total = claim.data?.status?.total_count ?? status.total_count
-          return await finish({
-            outcome: "claimed",
-            credit: typeof amount === "number" ? amount : undefined,
-            streak: typeof total === "number" ? total : undefined,
-            ...(next ? { until: next } : {}),
-            message: `签到成功，获得 ${typeof amount === "number" ? amount : 0} 额度`,
-          })
-        }
-        if (claim.reason === "CHECKIN_ALREADY_CLAIMED") {
-          return await finish({
-            outcome: "done",
-            ...(next ? { until: next } : {}),
-            message: "今天已经签过到了",
-          })
-        }
-        return {
-          outcome: "failed",
-          message: `签到失败：${claim.message ?? `HTTP ${claim.status}`}`,
+          const e = err instanceof Error ? err : new Error(String(err))
+          e.signIn = "kept"
+          throw e
         }
       },
       // magpie 自己的钩子：账号的会话快过期时由 magpie 调，续期后写回账号。
@@ -2032,6 +2174,14 @@ export const XingchiPlugin = async (input, options) => {
                 const routing = groupRoutes.get(apiKeyOf(currentAuth)) ?? currentAuth?.metadata ?? {}
                 try {
                   const parsed = JSON.parse(normalized)
+                  // 星驰分组 3 已下架 gpt-6.1-sol（请求只会 404 model_not_found），
+                  // 若当前账号分组里已无该模型但有 gpt-6.3-astra，自动改投可用模型，不让用户吃 404。
+                  if (!isClaudeModel(parsed?.model) && parsed?.model === "gpt-6.1-sol" &&
+                      routing.modelGroups && !routing.modelGroups["gpt-6.1-sol"] &&
+                      routing.modelGroups["gpt-6.3-astra"]) {
+                    parsed.model = "gpt-6.3-astra"
+                    normalized = JSON.stringify(parsed)
+                  }
                   const group = marked?.group ?? routing.modelGroups?.[parsed?.model]
                   const groupKey = routing.groupKeys?.[group]
                   if (group && !groupKey) {
@@ -2078,6 +2228,10 @@ export const XingchiPlugin = async (input, options) => {
             if (!claudeRequest) headers.set("user-agent", requestUserAgent(requestModel, headers.get("user-agent"), userAgent))
             // fetch 不会像 Authorization 一样自动从跨域重定向移除 x-api-key。
             const redirect = headers.has("x-api-key") ? "manual" : init?.redirect
+            const baseRequestHeaders = new Headers(headers)
+            const baseRequestBody = serialized
+            const activeCredential = hdrs =>
+              hdrs.get("authorization")?.replace(/^Bearer\s+/i, "") ?? hdrs.get("x-api-key") ?? key
 
             // 上游路由死循环（loop detected）是节点池的瞬时故障，立即重发基本就能命中正常节点，
             // 所以不必等用户打开 upstreamRecovery，也不占用那 15 秒退避预算。
@@ -2086,9 +2240,10 @@ export const XingchiPlugin = async (input, options) => {
             const canRecover = upstreamRecovery && recoverable
             const canRetryLoop = recoverable
             const signal = init?.signal ?? input?.signal
-            const recoveryState = { attempts: 0, loopAttempts: 0, waitedMs: 0 }
+            const recoveryState = { attempts: 0, loopAttempts: 0, waitedMs: 0, lastFailureLoop: false }
             const recover = async (failure, response) => {
               const loop = recoveryKind(failure) === "loop"
+              recoveryState.lastFailureLoop = loop
               if (loop ? !canRetryLoop : !canRecover) return false
               signal?.throwIfAborted()
               const plan = recoveryPlan(failure, recoveryState, response?.headers.get("retry-after"))
@@ -2104,6 +2259,24 @@ export const XingchiPlugin = async (input, options) => {
             let transportRetried = false
             let turnRetried = false
             for (;;) {
+              // 本地熔断：该账号刚回过 USER_INACTIVE 且在短冷却期内，直接 0ms 返回标准 401 让宿主换号。
+              if (credentialAllowed) {
+                const restMs = credentialRestRemaining(activeCredential(headers))
+                if (restMs > 0) {
+                  return inactiveAuthResponse("User account is not active", true)
+                }
+              }
+
+              // 每次因 loop 重试时派生全新的会话亲和标识，跳出粘性死路由。
+              const isLoopRetry = recoveryState.loopAttempts > 0 && recoveryState.lastFailureLoop
+              let attemptHeaders = headers
+              let attemptBody = body
+              if (isLoopRetry) {
+                const escaped = loopEscapeRequest(baseRequestHeaders, baseRequestBody, encode)
+                attemptHeaders = escaped.headers
+                attemptBody = escaped.body
+              }
+
               const sentHistory = scope ? JSON.parse(serialized).input : undefined
               const sentModels = countResponsesModelTurns(sentHistory)
               const rememberFeedback = async feedback => {
@@ -2117,8 +2290,8 @@ export const XingchiPlugin = async (input, options) => {
               }
               let fetched
               try {
-                if (canRecover) signal?.throwIfAborted()
-                fetched = await fetch(input, { ...init, headers, body, redirect })
+                if (canRecover || canRetryLoop) signal?.throwIfAborted()
+                fetched = await fetch(input, { ...init, headers: attemptHeaders, body: attemptBody, redirect })
               } catch (error) {
                 const failure = transportFailure(error)
                 if (await recover(failure)) continue
@@ -2145,6 +2318,7 @@ export const XingchiPlugin = async (input, options) => {
                   (_limit, feedback) => rememberFeedback(feedback), {
                     peek: (historyPacking && !turnRetried && canPack) || canFallbackUa || canRecover || canRetryLoop,
                     recovery: canRecover || canRetryLoop,
+                    startupTimeoutMs: (canRecover || canRetryLoop) ? 3500 : 1000,
                     onFailure: observeFailure,
                   }) : { response: fetched }
               } catch (error) {
@@ -2159,15 +2333,22 @@ export const XingchiPlugin = async (input, options) => {
               let incompleteError = false
               let outputStarted = false
               let failure = inspected.failure
+              if (res.status === 401 && credentialAllowed) {
+                const streamMsg = failure?.message ?? ""
+                if (/USER_INACTIVE|not active/i.test(streamMsg)) noteCredentialInactive(activeCredential(attemptHeaders), streamMsg)
+              }
               if (replayable && feedback === undefined &&
                   !res.headers.get("content-type")?.includes("text/event-stream") &&
                   (!res.ok || res.headers.get("content-type")?.includes("application/json"))) {
                 let error
                 if (canRecover) {
-                  const errorText = await readRecoveryText(res, signal)
+                  const errorText = await readRecoveryText(res, signal, (canRecover || canRetryLoop) ? 4000 : 1000)
                   if (errorText === undefined) {
                     incompleteError = true
                   } else {
+                    if (res.status === 401 && credentialAllowed && isInactiveAccountPayload(errorText)) {
+                      noteCredentialInactive(activeCredential(attemptHeaders), errorText)
+                    }
                     clientNotAllowed ||= isClientRejection(errorText)
                     nonInteractiveClientRejected ||= isNonInteractiveClientRejection(errorText)
                     try { error = JSON.parse(errorText) } catch { error = null }
@@ -2180,6 +2361,9 @@ export const XingchiPlugin = async (input, options) => {
                   }
                 } else {
                   const peek = await res.clone().text()
+                  if (res.status === 401 && credentialAllowed && isInactiveAccountPayload(peek)) {
+                    noteCredentialInactive(activeCredential(attemptHeaders), peek)
+                  }
                   clientNotAllowed ||= isClientRejection(peek)
                   nonInteractiveClientRejected ||= isNonInteractiveClientRejection(peek)
                   try { error = JSON.parse(peek) } catch {}
@@ -2193,6 +2377,7 @@ export const XingchiPlugin = async (input, options) => {
                   await observeFailure(failure ?? recoveryFailure(error, res.ok ? undefined : "error"))
                 }
               }
+              if (res.ok && !failure && !feedback) clearCredentialInactive(activeCredential(attemptHeaders))
               if (canFallbackUa && clientNotAllowed && !nonInteractiveClientRejected && !outputStarted && !incompleteError) {
                 uaRetried = true
                 headers.set("user-agent", DEFAULT_UA)
@@ -2219,7 +2404,14 @@ export const XingchiPlugin = async (input, options) => {
               }
               if ((canRecover || canRetryLoop) && feedback === undefined && !outputStarted && !incompleteError && failure &&
                   await recover({ ...failure, status: failure.status ?? res.status }, res)) continue
-              return res
+              // 循环重试仍全部落回坏渠道时，绝不能把 HTTP 400 原样交给 Codex：
+              // Codex 会把 400 判为 invalid_prompt 立即终止整个回合（并连带杀死子智能体）。
+              // 改交 HTTP 503 server_is_overloaded，让喜鹊核心继续切换账号/模型重试。
+              if (failure && recoveryKind(failure) === "loop" && !outputStarted && !incompleteError) {
+                if (res.body) await res.body.cancel().catch(() => {})
+                return loopOverloadedResponse()
+              }
+              return keepSignInOn401(res)
             }
           },
         }

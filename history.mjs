@@ -81,6 +81,8 @@ function unpackArchive(item) {
 
 // 只处理协议层记录；用户文字、工具结果和嵌套业务字段保持原样。
 function readableArchiveRecord(record) {
+  // compaction 是上游密封的加密压缩块，转成字符串就会失效，绝不能打包。
+  if (record?.type === "compaction") return record
   if (record?.type !== "reasoning" || !Object.hasOwn(record, "encrypted_content")) return record
   const { encrypted_content, ...readable } = record
   return readable
@@ -212,6 +214,17 @@ export function packResponsesHistory(input, maxTurns, maxModelTurns, quantum = R
       if (target !== undefined && target < cut) cut = Math.min(cut, turnStart(target))
     }
   } while (cut < previousCut)
+
+  // 原生 compaction 加密块必须原样保留在原生部分：归档区间是 input.slice(0, cut)，
+  // 所以切点绝不能越过第一个 compaction，保证所有压缩块与其后文都以原生形态发给上游。
+  // 回退到该 compaction 之前最近的完整 user 轮次边界，避免把一个对话轮从中间切开。
+  for (let index = 0; index < cut; index++) {
+    if (input[index]?.type === "compaction") {
+      const priorUsers = users.filter(userIndex => userIndex < index)
+      cut = priorUsers.length ? priorUsers.at(-1) : 0
+      break
+    }
+  }
 
   // 无法在安全边界内降低轮数时保持原请求，绝不截掉未完成的上下文。
   if (cut === 0 || userLimit && 1 + users.filter(index => index >= cut).length > maxTurns ||

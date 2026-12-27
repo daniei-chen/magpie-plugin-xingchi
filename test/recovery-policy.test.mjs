@@ -30,7 +30,7 @@ test("错误对象与正文严格分离，已完成响应不作恢复", () => {
   assert.equal(recoveryFailure({ status: "completed", error: failure }), undefined)
 })
 
-test("永久错误优先于 HTTP 503 或 upstream_error", () => {
+test("永久错误优先于 HTTP 503 或 upstream_error，但 loop 优先于通用 invalid_request", () => {
   for (const message of [
     "invalid_api_key",
     "insufficient_quota",
@@ -55,17 +55,25 @@ test("永久错误优先于 HTTP 503 或 upstream_error", () => {
   assert.equal(recoveryKind({ status: 403, message: "Forbidden" }), undefined)
   assert.equal(recoveryKind({ status: 403, message: "Upstream access forbidden" }), "transient")
   for (const status of [408, 429, 500, 502, 503, 504]) assert.equal(recoveryKind({ status }), "transient")
+  // Sub2API / 星驰网关常把循环包成 invalid_request_error / invalid_prompt + HTTP 400。
+  for (const failure of [
+    { status: 400, type: "invalid_request_error", code: "request_loop_detected", message: "request looped back from upstream ext-channel#19" },
+    { status: 400, type: "invalid_prompt", message: "xingchi: loop detected: request looped back from upstream ext-channel#39" },
+  ]) {
+    assert.equal(recoveryKind(failure), "loop")
+  }
 })
 
-test("普通故障最多两次重试，loop 用毫秒级退避单独重试两次", () => {
+test("普通故障最多两次重试，loop 用毫秒级退避单独重试四次", () => {
   const s = state()
   assert.deepEqual(recoveryPlan({ status: 503 }, s), { delay: 2000, loop: false })
   assert.deepEqual(recoveryPlan({ status: 503 }, { ...s, attempts: 1, waitedMs: 2000 }), { delay: 5000, loop: false })
   assert.equal(recoveryPlan({ status: 503 }, { ...s, attempts: 2 }), undefined)
-  // 上游路由死循环换一次节点就好，不值得等 10 秒，也不该吃 15 秒预算。
-  assert.deepEqual(recoveryPlan({ message: "loop detected" }, s), { delay: 200, loop: true })
-  assert.deepEqual(recoveryPlan({ message: "loop detected" }, { ...s, loopAttempts: 1, waitedMs: 12000 }), { delay: 200, loop: true })
-  assert.equal(recoveryPlan({ message: "loop detected" }, { ...s, loopAttempts: 2 }), undefined)
+  assert.deepEqual(recoveryPlan({ message: "loop detected" }, s), { delay: 250, loop: true })
+  assert.deepEqual(recoveryPlan({ message: "loop detected" }, { ...s, loopAttempts: 1, waitedMs: 12000 }), { delay: 600, loop: true })
+  assert.deepEqual(recoveryPlan({ message: "loop detected" }, { ...s, loopAttempts: 2 }), { delay: 1200, loop: true })
+  assert.deepEqual(recoveryPlan({ message: "loop detected" }, { ...s, loopAttempts: 3 }), { delay: 2000, loop: true })
+  assert.equal(recoveryPlan({ message: "loop detected" }, { ...s, loopAttempts: 4 }), undefined)
 })
 
 test("遵守 Retry-After；服务器要求超预算时不抢跑", () => {
