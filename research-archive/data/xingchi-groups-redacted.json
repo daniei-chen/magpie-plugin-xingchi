@@ -1,0 +1,16 @@
+{
+  "note": "Structure of magpie xingchi-groups.json when pinned to a specific Xingchi backend group (e.g. GPT public group). Real group id generalized to <groupId>.",
+  "sample": {
+    "groups": {
+      "<groupId>": {
+        "name": "GPT公益",
+        "rate": 1,
+        "source": "normal"
+      }
+    },
+    "models": {
+      "gpt-6.3-astra": "<groupId>"
+    },
+    "primary": "<groupId>"
+  }
+}

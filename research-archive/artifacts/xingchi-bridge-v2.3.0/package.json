@@ -1,0 +1,15 @@
+{
+  "name": "xingchi-bridge",
+  "version": "2.3.0",
+  "private": true,
+  "description": "External Xingchi bridge for Sub2API (Codex-native Responses, dead-key self-healing, rate-limit failover, loop escape, context guard)",
+  "type": "module",
+  "main": "src/adapter.mjs",
+  "scripts": {
+    "start": "node src/adapter.mjs",
+    "test": "node --test --test-concurrency=1 test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

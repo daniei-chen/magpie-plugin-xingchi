@@ -1,0 +1,11 @@
+{
+  "note": "Structure of magpie plugin's lottery state (keyed by account email, stripped). Shows weekly wheel window format and reset time pattern.",
+  "window_structure": {
+    "name": "转盘抽奖",
+    "display_example": "本周已抽完（共 6 次）",
+    "resetsAt_format": "YYYY-MM-DDT00:00:00+08:00 (weekly reset at Monday 00:00 CST)",
+    "tickets_field": "tickets",
+    "retries_field": "retries",
+    "spent_field": "virtual credit consumed inside Xingchi, NOT personal money"
+  }
+}

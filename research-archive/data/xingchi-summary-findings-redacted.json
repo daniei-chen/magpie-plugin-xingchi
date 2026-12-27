@@ -1,0 +1,309 @@
+{
+  "totalRecords": 92700,
+  "firstRecord": "2026-11-16",
+  "lastRecord": "2026-12-27",
+  "ok200": 80157,
+  "latencyMs200": {
+    "n": 80157,
+    "p10": 9735,
+    "p25": 14432,
+    "p50": 24962,
+    "p75": 45905,
+    "p90": 82571,
+    "p95": 120542,
+    "p99": 239438
+  },
+  "classCounts": {
+    "modelTurnCap": 613,
+    "sessionReqCap": 46,
+    "clientRejected": 796,
+    "cacheLow": 232,
+    "loopDetected": 53,
+    "atOnce": 350,
+    "gwConcurrency": 141,
+    "upstream429": 322,
+    "serviceUnavailable": 4176,
+    "upstreamFailed": 776,
+    "userInactive": 303,
+    "nonInteractive": 796,
+    "chatDisabled": 27,
+    "toolNeedsResponses": 50,
+    "safetyOrCyber": 4,
+    "insufficientBalance": 73,
+    "billingErr": 1
+  },
+  "modelTurnCapRejectedAt": {
+    "100": 570,
+    "105": 43
+  },
+  "modelTurnCapByModel": {
+    "gpt-6.1-sol": 613
+  },
+  "sessionReqCapN": {
+    "100": 46
+  },
+  "sessionCapSameSessionAfter2min": {
+    "distinctSessionsWithCap": 5,
+    "sameSessionHad200Within2min": 0,
+    "sameSessionHitCapAgainWithin2min": 2
+  },
+  "cacheLowEpisodes": [
+    {
+      "host": "sample-account",
+      "start": "2026-12-14",
+      "failCount": 1,
+      "cooldownSec": 4412,
+      "prevCacheRatio": 0.715,
+      "prevSampleN": 26
+    },
+    {
+      "host": "sample-account",
+      "start": "2026-12-14",
+      "failCount": 1,
+      "cooldownSec": 3989,
+      "prevCacheRatio": 0.792,
+      "prevSampleN": 23
+    },
+    {
+      "host": "sample-account",
+      "start": "2026-12-14",
+      "failCount": 4,
+      "cooldownSec": 3719,
+      "prevCacheRatio": 0.782,
+      "prevSampleN": 21
+    },
+    {
+      "host": "sample-account",
+      "start": "2026-12-14",
+      "failCount": 1,
+      "cooldownSec": 46,
+      "prevCacheRatio": 1.012,
+      "prevSampleN": 29
+    },
+    {
+      "host": "sample-account",
+      "start": "2026-12-14",
+      "failCount": 1,
+      "cooldownSec": 3,
+      "prevCacheRatio": 0.933,
+      "prevSampleN": 27
+    },
+    {
+      "host": "sample-account",
+      "start": "2026-12-14",
+      "failCount": 7,
+      "cooldownSec": null,
+      "prevCacheRatio": 0.949,
+      "prevSampleN": 26
+    },
+    {
+      "host": "sample-account",
+      "start": "2026-12-14",
+      "failCount": 7,
+      "cooldownSec": 770,
+      "prevCacheRatio": 0.897,
+      "prevSampleN": 23
+    },
+    {
+      "host": "sample-account",
+      "start": "2026-12-14",
+      "failCount": 4,
+      "cooldownSec": 1203,
+      "prevCacheRatio": 1.401,
+      "prevSampleN": 26
+    },
+    {
+      "host": "sample-account",
+      "start": "2026-12-14",
+      "failCount": 1,
+      "cooldownSec": 80,
+      "prevCacheRatio": 1.245,
+      "prevSampleN": 21
+    },
+    {
+      "host": "sample-account",
+      "start": "2026-12-14",
+      "failCount": 9,
+      "cooldownSec": 6829,
+      "prevCacheRatio": 1.564,
+      "prevSampleN": 20
+    },
+    {
+      "host": "sample-account",
+      "start": "2026-12-14",
+      "failCount": 2,
+      "cooldownSec": 6,
+      "prevCacheRatio": 1.243,
+      "prevSampleN": 28
+    },
+    {
+      "host": "sample-account",
+      "start": "2026-12-14",
+      "failCount": 3,
+      "cooldownSec": 299,
+      "prevCacheRatio": 1.409,
+      "prevSampleN": 26
+    },
+    {
+      "host": "sample-account",
+      "start": "2026-12-14",
+      "failCount": 1,
+      "cooldownSec": 6,
+      "prevCacheRatio": 1.211,
+      "prevSampleN": 24
+    },
+    {
+      "host": "sample-account",
+      "start": "2026-12-14",
+      "failCount": 10,
+      "cooldownSec": 14568,
+      "prevCacheRatio": 1.168,
+      "prevSampleN": 23
+    },
+    {
+      "host": "sample-account",
+      "start": "2026-12-14",
+      "failCount": 1,
+      "cooldownSec": 19,
+      "prevCacheRatio": 0.602,
+      "prevSampleN": 29
+    },
+    {
+      "host": "sample-account",
+      "start": "2026-12-14",
+      "failCount": 2,
+      "cooldownSec": 34,
+      "prevCacheRatio": 0.631,
+      "prevSampleN": 28
+    },
+    {
+      "host": "sample-account",
+      "start": "2026-12-14",
+      "failCount": 17,
+      "cooldownSec": null,
+      "prevCacheRatio": 0.692,
+      "prevSampleN": 26
+    },
+    {
+      "host": "sample-account",
+      "start": "2026-12-14",
+      "failCount": 9,
+      "cooldownSec": 34,
+      "prevCacheRatio": 0.783,
+      "prevSampleN": 9
+    },
+    {
+      "host": "sample-account",
+      "start": "2026-12-14",
+      "failCount": 137,
+      "cooldownSec": 41784,
+      "prevCacheRatio": 1.228,
+      "prevSampleN": 3
+    },
+    {
+      "host": "sample-account",
+      "start": "2026-12-14",
+      "failCount": 11,
+      "cooldownSec": null,
+      "prevCacheRatio": 0.563,
+      "prevSampleN": 29
+    },
+    {
+      "host": "sample-account",
+      "start": "2026-12-14",
+      "failCount": 3,
+      "cooldownSec": 17007,
+      "prevCacheRatio": 1.534,
+      "prevSampleN": 26
+    }
+  ],
+  "cacheLowCooldownSec": {
+    "n": 18,
+    "p25": 34,
+    "p50": 770,
+    "p75": 4412,
+    "p90": 17007,
+    "max": 41784
+  },
+  "atOnceLimitN": {
+    "10": 350
+  },
+  "loopChannels": {
+    "ext-channel#<A>": 32,
+    "ext-channel#<B>": 11,
+    "ext-channel#<C>": 5,
+    "ext-channel#<D>": 3,
+    "ext-channel#<E>": 2
+  },
+  "byTier": {
+    "(none)": {
+      "total": 588,
+      "ok": 133,
+      "s503": 24,
+      "s429": 350,
+      "s403": 66
+    },
+    "low": {
+      "total": 52,
+      "ok": 14,
+      "s503": 0,
+      "s429": 24,
+      "s403": 2
+    },
+    "max": {
+      "total": 204,
+      "ok": 9,
+      "s503": 53,
+      "s429": 131,
+      "s403": 1
+    },
+    "priority": {
+      "total": 44046,
+      "ok": 36029,
+      "s503": 2176,
+      "s429": 644,
+      "s403": 809
+    },
+    "ultrafast": {
+      "total": 44399,
+      "ok": 41150,
+      "s503": 605,
+      "s429": 36,
+      "s403": 96
+    },
+    "xhigh": {
+      "total": 2467,
+      "ok": 1962,
+      "s503": 426,
+      "s429": 6,
+      "s403": 12
+    },
+    "persistent": {
+      "total": 944,
+      "ok": 860,
+      "s503": 9,
+      "s429": 21,
+      "s403": 0
+    }
+  },
+  "magpieRoutingRetries": {
+    "routesWithTries": 2864,
+    "succeededOnFirstAttempt": 1728,
+    "triesDistribution": {
+      "1": 1728,
+      "2": 338,
+      "3": 41,
+      "4": 20,
+      "5": 23,
+      "6": 11,
+      "7": 5,
+      "fail_final_499": 85,
+      "fail_final_429": 379,
+      "fail_final_502": 29,
+      "fail_final_503": 146,
+      "fail_final_400": 11,
+      "fail_final_401": 38,
+      "fail_final_504": 10
+    }
+  }
+}

@@ -1,0 +1,88 @@
+services:
+  xingchi-bridge:
+    build: .
+    image: xingchi-bridge:2.3.0
+    container_name: xingchi-bridge
+    restart: unless-stopped
+    networks:
+      - sub2api-net
+    ports:
+      - "127.0.0.1:<port>:18790"
+    environment:
+      PORT: "18790"
+      XINGCHI_BASE_URL: "https://api.xingchiapi.com/v1"
+      XINGCHI_CODEX_UA: "codex_cli_rs/0.180.0"
+      XINGCHI_PRESET_MODEL_TURNS: "100"
+      XINGCHI_REPACK_QUANTUM: "15"
+      # Keep native Codex service_tier semantics (do not inject into non-priority requests).
+      XINGCHI_DEFAULT_SERVICE_TIER: ""
+      XINGCHI_SERVICE_TIER_MODELS: "gpt-6.3-astra"
+      XINGCHI_COLD_TTFB_MS: "20000"
+      XINGCHI_WARM_TTFB_MS: "25000"
+      XINGCHI_HOT_TTFB_MS: "35000"
+      XINGCHI_PREFLIGHT_BUDGET_MS: "28000"
+      XINGCHI_COMPACT_TTFB_MS: "120000"
+      XINGCHI_COMPACT_PREFLIGHT_MS: "150000"
+      XINGCHI_COMPACT_ATTEMPT_TIMEOUT_MS: "240000"
+      XINGCHI_ATTEMPT_TIMEOUT_MS: "240000"
+      XINGCHI_STREAM_IDLE_TIMEOUT_MS: "180000"
+      XINGCHI_MAX_RECOVERY_BUDGET_MS: "105000"
+      XINGCHI_MAX_LOOP_RETRIES: "2"
+      XINGCHI_LOOP_RETRY_DELAY_MS: "300"
+      XINGCHI_LOOP_ROTATE_CACHE_KEY: "true"
+      XINGCHI_LOOP_TOTAL_BUDGET_MS: "30000"
+      XINGCHI_RATE_LIMIT_MODE: "balanced"
+      XINGCHI_MAX_RATE_LIMIT_RETRIES: "2"
+      XINGCHI_MAX_TRANSIENT_RETRIES: "10"
+      XINGCHI_TRANSIENT_RETRY_DELAYS_JSON: "[300,600,900,1200,1500,1800,2200,2500,3000]"
+      XINGCHI_MAX_STALL_RETRIES: "2"
+      XINGCHI_MAX_TTFB_RETRIES: "0"
+      XINGCHI_STALL_ROTATE_AFTER: "1"
+      XINGCHI_RATE_LIMIT_RETRY_DELAY_MS: "1500"
+      XINGCHI_RATE_LIMIT_RETRY_DELAYS_JSON: "[1200,2800,4500]"
+      XINGCHI_ROUTE_RATE_LIMIT_MAX_RETRIES: "0"
+      XINGCHI_RL_SWITCH_RETRY_AFTER_SEC: "2"
+      XINGCHI_RL_EXHAUSTED_RETRY_AFTER_SEC: "8"
+      XINGCHI_DEAD_KEY_ENABLED: "true"
+      XINGCHI_DEAD_KEY_COOLDOWN_MS: "600000"
+      XINGCHI_DEAD_KEY_MAX_COOLDOWN_MS: "1800000"
+      XINGCHI_DEAD_KEY_PROBE: "true"
+      XINGCHI_DEAD_KEY_PROBE_INTERVAL_MS: "15000"
+      XINGCHI_CACHE_PENALTY_COOLDOWN_MS: "120000"
+      XINGCHI_UA_RETRY: "true"
+      XINGCHI_PER_KEY_MAX_IN_FLIGHT: "8"
+      XINGCHI_PER_KEY_QUEUE_WAIT_MS: "300"
+      XINGCHI_MAX_IN_FLIGHT: "80"
+      XINGCHI_COMPACTION_GUARD: "true"
+      XINGCHI_COMPACTION_ROUND_LIMIT: "90"
+      XINGCHI_COMPACTION_SIGNAL_TOKENS: "252001"
+      XINGCHI_COMPACTION_MODEL_SIGNALS_JSON: '{"gpt-6.3-astra":252001,"gpt-6.1-sol":465001}'
+      XINGCHI_COMPACTION_MODELS: "gpt-6.3-astra,gpt-6.1-sol"
+      # Built-in Sub2API scheduler sync via SCOPED admin key (accounts.status + accounts.schedule on group 8 only)
+      SUB2API_SYNC_ENABLED: "${SUB2API_SYNC_ENABLED:-true}"
+      SUB2API_ADMIN_URL: "http://sub2api:8080"
+      SUB2API_ADMIN_API_KEY: "${SUB2API_ADMIN_API_KEY:-}"
+      SUB2API_SYNC_GROUP_ID: "8"
+      SUB2API_SYNC_INTERVAL_MS: "10000"
+      SUB2API_ACCOUNT_IDS: "${SUB2API_ACCOUNT_IDS:-14,15,16,17,18,19,20,21,22}"
+      STATE_DIR: "/data"
+    volumes:
+      - xingchi_bridge_data:/data
+    mem_limit: 256m
+    cpus: 1.0
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:<port>/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+networks:
+  sub2api-net:
+    external: true
+    name: sub2api-v028_sub2api-network
+
+volumes:
+  xingchi_bridge_data:
+    external: true
+    name: app_xingchi_bridge_data

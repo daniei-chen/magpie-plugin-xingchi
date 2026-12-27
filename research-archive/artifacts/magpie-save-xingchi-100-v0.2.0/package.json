@@ -1,0 +1,81 @@
+{
+  "name": "magpie-save-xingchi-100",
+  "version": "0.2.0",
+  "description": "Magpie plugin protecting against Xingchi's 100 model-turn and 100 session-request limits via lossless history packing, generation-key rotation and native compaction signals",
+  "author": "<redacted>",
+  "contributors": [
+    "<redacted>"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/<redacted>/magpie-save-xingchi-100.git"
+  },
+  "homepage": "https://github.com/<redacted>/magpie-save-xingchi-100#readme",
+  "bugs": {
+    "url": "https://github.com/<redacted>/magpie-save-xingchi-100/issues"
+  },
+  "type": "module",
+  "files": [
+    "src/",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "examples/",
+    "docs/PUBLISHING.zh-CN.md",
+    "docs/VERIFICATION.md",
+    "docs/PROBE-FINDINGS.zh-CN.md",
+    "scripts/",
+    "test/"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "xingchi",
+    "codex",
+    "gateway-middleware",
+    "context-window",
+    "compaction"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "check": "node --check src/policy.js && node --check src/history-pack.js && node --check src/counter.hooks.js && node --check src/guard.middleware.js && node --check scripts/verify-magpie.mjs && node --test test/*.test.js",
+    "verify:magpie": "node scripts/verify-magpie.mjs",
+    "pack:check": "npm pack --dry-run --ignore-scripts"
+  },
+  "magpie": {
+    "name": "Save Xingchi 100",
+    "summary": {
+      "en": "Protect against 100 model-turn and 100 session-request limits with lossless history packing, generation session rotation and native compaction signals. Disabled until configured.",
+      "zh": "防模型 100 轮与会话 100 次双上限：无损历史打包、世代会话轮换与原生压缩信号。精确匹配模型，配置启用前不生效。"
+    },
+    "middleware": "./src/guard.middleware.js",
+    "hooks": "./src/counter.hooks.js",
+    "options": {
+      "enabled": false,
+      "agents": ["codex"],
+      "protocols": ["responses"],
+      "models": [],
+      "roundLimit": 90,
+      "overflowAt": 95,
+      "overflowModel": "",
+      "contextWindowTokens": 0,
+      "compactionRatio": 0.95,
+      "modelSignalTokens": {},
+      "sessionRequestLimit": 85,
+      "modelTurnLimit": 85,
+      "compactPackTurns": 75,
+      "repackQuantum": 15,
+      "protectCompact": true,
+      "rotatePromptCacheKey": true,
+      "forceStatelessResponses": false,
+      "learnFromResponses": true,
+      "summaryPreamble": "Another language model started to solve this problem and produced a summary of its thinking process.",
+      "compactionPrompt": "You are performing a CONTEXT CHECKPOINT COMPACTION."
+    }
+  }
+}

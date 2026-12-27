@@ -1,0 +1,23 @@
+{
+  "enabled": true,
+  "agents": ["codex"],
+  "protocols": ["responses"],
+  "models": ["group/xingchi-gpt"],
+  "roundLimit": 90,
+  "overflowAt": 999,
+  "overflowModel": "",
+  "contextWindowTokens": 272000,
+  "compactionRatio": 0.95,
+  "modelSignalTokens": {
+    "gpt-6.3-astra": 252001,
+    "gpt-6.1-sol": 465001
+  },
+  "sessionRequestLimit": 85,
+  "modelTurnLimit": 85,
+  "compactPackTurns": 75,
+  "repackQuantum": 15,
+  "protectCompact": true,
+  "rotatePromptCacheKey": true,
+  "forceStatelessResponses": false,
+  "learnFromResponses": true
+}
